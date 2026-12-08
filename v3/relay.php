@@ -93,6 +93,70 @@ if ($path === '/api/report' && $method === 'POST') {
     exit;
 }
 
+// Raport godzinny: przekształcamy do kształtu rekordu RaportDzienny
+// (timestamp = data + wybrana godzina, ok_count/pass_rate liczone tutaj),
+// żeby nowa aplikacja widziała wpisy godzinowe 1:1 jak swoje własne.
+if ($path === '/api/report-godzinny' && $method === 'POST') {
+    $body = read_json_body();
+    $d = isset($body['data']) ? $body['data'] : [];
+    $reworkEntries = isset($body['rework_entries']) ? $body['rework_entries'] : [];
+    if (!is_array($reworkEntries)) $reworkEntries = [];
+
+    $qtyN    = isset($d['qty']) ? (int)$d['qty'] : 0;
+    $reworkN = isset($d['rework']) ? (int)$d['rework'] : 0;
+    if ($reworkN < 0) $reworkN = 0;
+    $okN   = max($qtyN - $reworkN, 0);
+    $passN = $qtyN > 0 ? number_format($okN / $qtyN * 100, 1, '.', '') : '0';
+
+    $hh = null;
+    if (isset($d['hour']) && preg_match('/\d{1,2}/', $d['hour'], $m)) {
+        $hh = str_pad($m, 2, '0', STR_PAD_LEFT);
+    }
+    $ts = ($hh && !empty($d['date']))
+        ? $d['date'] . 'T' . $hh . ':00:00'
+        : (isset($d['timestamp']) ? $d['timestamp'] : '');
+
+    $payload = [
+        'token' => isset($d['token']) ? $d['token'] : '',
+        'event_type' => 'RAPORT_GODZINNY',
+        'operator' => isset($d['operator']) ? $d['operator'] : '',
+        'station' => isset($d['station']) ? $d['station'] : '',
+        'shift' => isset($d['shift']) ? $d['shift'] : '',
+        'hour' => isset($d['hour']) ? $d['hour'] : '',
+        'orig_hour' => isset($d['orig_hour']) ? $d['orig_hour'] : '',
+        'delay' => isset($d['delay']) ? $d['delay'] : '',
+        'rework_other_desc' => isset($d['rework_other_desc']) ? $d['rework_other_desc'] : '',
+        'date' => isset($d['date']) ? $d['date'] : '',
+        'qty' => (string)$qtyN,
+        'scrap' => '0',
+        'rework' => (string)$reworkN,
+        'recovered' => '0',
+        'ok_count' => (string)$okN,
+        'pass_rate' => $passN,
+        'plan' => '0',
+        'notes' => '',
+        'reasons_json' => json_encode(['scrap' => [], 'rework' => $reworkEntries]),
+        'timestamp' => $ts,
+        'submitted_at' => isset($d['timestamp']) ? $d['timestamp'] : '',
+    ];
+    forward_to_feishu($WEBHOOK_REPORT, $payload);
+
+    foreach ($reworkEntries as $e) {
+        forward_to_feishu($WEBHOOK_QUALITY, [
+            'timestamp' => $ts,
+            'date' => isset($d['date']) ? $d['date'] : '',
+            'shift' => isset($d['shift']) ? $d['shift'] : '',
+            'station' => isset($d['station']) ? $d['station'] : '',
+            'operator' => isset($d['operator']) ? $d['operator'] : '',
+            'category' => 'rework',
+            'reason' => isset($e['reason']) ? $e['reason'] : '',
+            'qty' => isset($e['qty']) ? $e['qty'] : 0,
+        ]);
+    }
+    echo json_encode(['status' => 'ok']);
+    exit;
+}
+
 if ($path === '/api/awaria' && $method === 'POST') {
     $body = read_json_body();
     forward_to_feishu($WEBHOOK_AWARIA, [

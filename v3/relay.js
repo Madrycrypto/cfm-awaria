@@ -134,6 +134,43 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (path === '/api/report-godzinny' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const d = body.data || {};
+      const reworkEntries = Array.isArray(body.rework_entries) ? body.rework_entries : [];
+
+      const qtyN = parseInt(d.qty || '0', 10) || 0;
+      const reworkN = parseInt(d.rework || '0', 10) || 0;
+      const okN = Math.max(qtyN - reworkN, 0);
+      const passN = qtyN > 0 ? ((okN / qtyN) * 100).toFixed(1) : '0';
+      const hm = (d.hour || '').match(/\d{1,2}/);
+      const hh = hm ? String(hm).padStart(2, '0') : null;
+
+      const payload = {
+        token: d.token || '', event_type: 'RAPORT_GODZINNY',
+        operator: d.operator || '', station: d.station || '', shift: d.shift || '',
+        hour: d.hour || '', orig_hour: d.orig_hour || '', delay: d.delay || '',
+        rework_other_desc: d.rework_other_desc || '',
+        date: d.date || '',
+        qty: String(qtyN), scrap: '0', rework: String(reworkN), recovered: '0',
+        ok_count: String(okN), pass_rate: passN, plan: '0', notes: '',
+        reasons_json: JSON.stringify({ scrap: [], rework: reworkEntries }),
+        timestamp: hh ? (d.date + 'T' + hh + ':00:00') : (d.timestamp || ''),
+        submitted_at: d.timestamp || ''
+      };
+      await forwardToFeishu(WEBHOOK_REPORT, payload);
+
+      for (const e of reworkEntries) {
+        await forwardToFeishu(WEBHOOK_QUALITY, {
+          timestamp: payload.timestamp, date: d.date || '', shift: d.shift || '',
+          station: d.station || '', operator: d.operator || '',
+          category: 'rework', reason: e.reason || '', qty: e.qty || 0,
+        });
+      }
+      res.end(JSON.stringify({ status: 'ok' }));
+      return;
+    }
+
     if (READ_ONLY_PATHS.indexOf(path) >= 0) {
       res.end(JSON.stringify({ status: 'error', msg: 'odczyt niedostepny w trybie Feishu Base webhook' }));
       return;

@@ -126,6 +126,18 @@ if ($path === '/api/rework-processing' && $method === 'POST') {
             'qty' => isset($e['qty']) ? $e['qty'] : 0,
         ]);
     }
+    foreach ((isset($body['recovered_entries']) ? $body['recovered_entries'] : []) as $e) {
+        forward_to_feishu($WEBHOOK_QUALITY, [
+            'timestamp' => isset($d['timestamp']) ? $d['timestamp'] : '',
+            'date' => isset($d['date']) ? $d['date'] : '',
+            'shift' => '',
+            'station' => isset($d['zone']) ? $d['zone'] : '',
+            'operator' => '',
+            'category' => 'rework_recovered',
+            'reason' => isset($e['reason']) ? $e['reason'] : '',
+            'qty' => isset($e['qty']) ? $e['qty'] : 0,
+        ]);
+    }
     echo json_encode(['status' => 'ok']);
     exit;
 }

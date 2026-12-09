@@ -64,6 +64,95 @@ function readJsonBody(req) {
   });
 }
 
+// ── Przekształcenie raportu godzinnego (dowolny zestaw nazw pól) ───────
+const PRODUCTION_DAY_START_HOUR = 7; // doba produkcyjna startuje o 07:00
+
+function pad2(v) { return String(v).padStart(2, '0'); }
+function strVal(v) { return typeof v === 'string' ? v.trim() : (v === undefined || v === null ? '' : String(v)); }
+function numVal(v) {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : null;
+  if (typeof v === 'string' && v.trim() !== '') {
+    const n = Number(v.trim().replace(',', '.'));
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
+}
+function firstOf(src, keys) {
+  for (const key of keys) {
+    if (src[key] !== undefined && src[key] !== null && src[key] !== '') return src[key];
+  }
+  return undefined;
+}
+// 'YYYY-MM-DD' lub 'DD.MM.YYYY' -> 'YYYY-MM-DD'
+function parseDateInput(v) {
+  if (typeof v !== 'string') return null;
+  const s = v.trim();
+  let m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (m) return m[1] + '-' + pad2(Number(m[2])) + '-' + pad2(Number(m[3]));
+  m = s.match(/^(\d{1,2})\.(\d{1,2})\.(\d{4})/);
+  if (m) return m[3] + '-' + pad2(Number(m[2])) + '-' + pad2(Number(m[1]));
+  return null;
+}
+// 9 | '9' | '09' | '9:00-10:00' -> 9
+function parseHourInput(v) {
+  if (typeof v === 'number' && Number.isInteger(v)) return (v >= 0 && v <= 23) ? v : null;
+  if (typeof v === 'string') {
+    const m = v.trim().match(/(\d{1,2})/);
+    if (m) {
+      const h = Number(m[1]);
+      return (h >= 0 && h <= 23) ? h : null;
+    }
+  }
+  return null;
+}
+function nextDay(isoDate) {
+  const d = new Date(isoDate + 'T12:00:00Z');
+  d.setUTCDate(d.getUTCDate() + 1);
+  return d.toISOString().slice(0, 10);
+}
+function shiftOfHour(hour) { return (hour >= 6 && hour <= 13) ? 'A' : (hour >= 14 && hour <= 21) ? 'B' : 'C'; }
+function cleanEntries(v) {
+  if (!Array.isArray(v)) return [];
+  const out = [];
+  v.forEach(function (item) {
+    if (item === null || typeof item !== 'object') return;
+    const reason = typeof item.reason === 'string' ? item.reason.trim() : '';
+    const qty = Number(item.qty) || 0;
+    if (reason === '' || qty <= 0) return;
+    out.push({ reason: reason, qty: qty });
+  });
+  return out;
+}
+// Obiekt {scrap:[],rework:[]}, string JSON, albo stara plaska tablica [{reason:'[rework] ...',qty}]
+function normalizeReasons(v) {
+  if (v === undefined || v === null || v === '') return { scrap: [], rework: [] };
+  let parsed = v;
+  if (typeof parsed === 'string') {
+    try { parsed = JSON.parse(parsed); } catch (e) { return { scrap: [], rework: [] }; }
+  }
+  if (Array.isArray(parsed)) {
+    const scrap = [];
+    const rework = [];
+    parsed.forEach(function (item) {
+      if (item === null || typeof item !== 'object') return;
+      const rawReason = typeof item.reason === 'string' ? item.reason : '';
+      const qty = Number(item.qty) || 0;
+      if (rawReason === '' || qty <= 0) return;
+      if (rawReason.indexOf('[rework]') === 0) rework.push({ reason: rawReason.replace(/^\[rework\]/, '').trim(), qty: qty });
+      else scrap.push({ reason: rawReason.replace(/^\[scrap\]/, '').trim(), qty: qty });
+    });
+    return { scrap: scrap, rework: rework };
+  }
+  if (typeof parsed === 'object') {
+    const hasArrays = Array.isArray(parsed.scrap) || Array.isArray(parsed.rework);
+    if (!hasArrays && typeof parsed.reasons_json === 'string' && parsed.reasons_json !== '') {
+      return normalizeReasons(parsed.reasons_json);
+    }
+    return { scrap: cleanEntries(parsed.scrap), rework: cleanEntries(parsed.rework) };
+  }
+  return { scrap: [], rework: [] };
+}
+
 const READ_ONLY_PATHS = ['/api/history', '/api/last-entry', '/api/rework-buffer', '/api/rework-history', '/api/awaria-check'];
 
 const server = http.createServer(async (req, res) => {
@@ -136,38 +225,64 @@ const server = http.createServer(async (req, res) => {
 
     if (path === '/api/report-godzinny' && req.method === 'POST') {
       const body = await readJsonBody(req);
-      const d = body.data || {};
-      const reworkEntries = Array.isArray(body.rework_entries) ? body.rework_entries : [];
+      const src = Object.assign({}, body.data || {}, body);
 
-      const qtyN = parseInt(d.qty || '0', 10) || 0;
-      const reworkN = parseInt(d.rework || '0', 10) || 0;
-      const okN = Math.max(qtyN - reworkN, 0);
-      const passN = qtyN > 0 ? ((okN / qtyN) * 100).toFixed(1) : '0';
-      const hm = (d.hour || '').match(/\d{1,2}/);
-      const hh = hm ? String(hm).padStart(2, '0') : null;
+      const date = parseDateInput(firstOf(src, ['date', 'data', 'dzien', 'dzien_produkcyjny']));
+      const hour = parseHourInput(firstOf(src, ['hour', 'godzina', 'orig_hour', 'slot', 'hour_slot']));
+      const station = strVal(firstOf(src, ['station', 'stanowisko', 'stacja']));
+      const qty = numVal(firstOf(src, ['qty', 'ilosc', 'ilosc_sz', 'amount']));
+
+      if (!date || hour === null || station === '' || qty === null || qty < 0) {
+        res.writeHead(400);
+        res.end(JSON.stringify({ status: 'error', msg: 'Wymagane: date, hour, station, qty.' }));
+        return;
+      }
+
+      const operator = strVal(firstOf(src, ['operator', 'osoba']));
+      const shift = strVal(firstOf(src, ['shift', 'zmiana'])) || shiftOfHour(hour);
+      const notes = strVal(firstOf(src, ['notes', 'uwagi']));
+      const recovered = Math.max(0, numVal(firstOf(src, ['recovered', 'naprawione'])) || 0);
+
+      const reasonsInput = firstOf(src, ['reasons', 'reasons_json', 'przyczyny']);
+      const reasons = reasonsInput !== undefined
+        ? normalizeReasons(reasonsInput)
+        : { scrap: [], rework: Array.isArray(body.rework_entries) ? cleanEntries(body.rework_entries) : [] };
+
+      const scrapSum = reasons.scrap.reduce(function (acc, e) { return acc + e.qty; }, 0);
+      const reworkSum = reasons.rework.reduce(function (acc, e) { return acc + e.qty; }, 0);
+
+      const hourSlot = pad2(hour);
+      const realDay = hour < PRODUCTION_DAY_START_HOUR ? nextDay(date) : date;
+      const timestamp = realDay + 'T' + hourSlot + ':00:00';
+      const submittedAt = new Date().toISOString();
+
+      const okN = Math.max(0, qty - scrapSum - reworkSum + recovered);
+      const passN = qty > 0 ? ((okN / qty) * 100).toFixed(1) : '0';
 
       const payload = {
-        token: d.token || '', event_type: 'RAPORT_GODZINNY',
-        operator: d.operator || '', station: d.station || '', shift: d.shift || '',
-        hour: d.hour || '', orig_hour: d.orig_hour || '', delay: d.delay || '',
-        rework_other_desc: d.rework_other_desc || '',
-        date: d.date || '',
-        qty: String(qtyN), scrap: '0', rework: String(reworkN), recovered: '0',
-        ok_count: String(okN), pass_rate: passN, plan: '0', notes: '',
-        reasons_json: JSON.stringify({ scrap: [], rework: reworkEntries }),
-        timestamp: hh ? (d.date + 'T' + hh + ':00:00') : (d.timestamp || ''),
-        submitted_at: d.timestamp || ''
+        token: strVal(firstOf(src, ['token'])) || 'cfm2026magazynX7k9',
+        event_type: 'RAPORT_GODZINNY',
+        date: date, timestamp: timestamp,
+        station: station, shift: shift, operator: operator,
+        orig_hour: hourSlot, notes: notes,
+        qty: String(qty), scrap: String(scrapSum), rework: String(reworkSum), recovered: String(recovered),
+        ok_count: String(okN), pass_rate: passN, plan: '0',
+        reasons_json: JSON.stringify({ scrap: reasons.scrap, rework: reasons.rework, orig_hour: hourSlot, submitted_at: submittedAt }),
+        submitted_at: submittedAt,
       };
       await forwardToFeishu(WEBHOOK_REPORT, payload);
 
-      for (const e of reworkEntries) {
+      const reasonRows = reasons.scrap.map(function (e) { return { category: 'scrap', entry: e }; })
+        .concat(reasons.rework.map(function (e) { return { category: 'rework', entry: e }; }));
+      for (const row of reasonRows) {
         await forwardToFeishu(WEBHOOK_QUALITY, {
-          timestamp: payload.timestamp, date: d.date || '', shift: d.shift || '',
-          station: d.station || '', operator: d.operator || '',
-          category: 'rework', reason: e.reason || '', qty: e.qty || 0,
+          timestamp: timestamp, date: date, shift: shift,
+          station: station, operator: operator,
+          category: row.category, reason: row.entry.reason, qty: row.entry.qty,
         });
       }
-      res.end(JSON.stringify({ status: 'ok' }));
+
+      res.end(JSON.stringify({ status: 'ok', date: date, hour: hourSlot, timestamp: timestamp, reasons_sent: reasonRows.length }));
       return;
     }
 

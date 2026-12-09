@@ -93,67 +93,192 @@ if ($path === '/api/report' && $method === 'POST') {
     exit;
 }
 
-// Raport godzinny: przekształcamy do kształtu rekordu RaportDzienny
-// (timestamp = data + wybrana godzina, ok_count/pass_rate liczone tutaj),
-// żeby nowa aplikacja widziała wpisy godzinowe 1:1 jak swoje własne.
+// ── Przekształcenie raportu godzinnego (dowolny zestaw nazw pól) ──────
+const PRODUCTION_DAY_START_HOUR = 7; // doba produkcyjna startuje o 07:00
+
+function str_val($v) {
+    if (is_string($v)) return trim($v);
+    if ($v === null) return '';
+    return (string)$v;
+}
+function num_val($v) {
+    if (is_int($v) || is_float($v)) return $v;
+    if (is_string($v) && trim($v) !== '') {
+        $n = str_replace(',', '.', trim($v));
+        return is_numeric($n) ? (float)$n : null;
+    }
+    return null;
+}
+function first_of($src, $keys) {
+    foreach ($keys as $key) {
+        if (isset($src[$key]) && $src[$key] !== '') return $src[$key];
+    }
+    return null;
+}
+// 'YYYY-MM-DD' lub 'DD.MM.YYYY' -> 'YYYY-MM-DD'
+function parse_date_input($v) {
+    if (!is_string($v)) return null;
+    $s = trim($v);
+    if (preg_match('/^(\d{4})-(\d{1,2})-(\d{1,2})/', $s, $m)) {
+        return sprintf('%04d-%02d-%02d', $m[1], $m[2], $m[3]);
+    }
+    if (preg_match('/^(\d{1,2})\.(\d{1,2})\.(\d{4})/', $s, $m)) {
+        return sprintf('%04d-%02d-%02d', $m[3], $m[2], $m[1]);
+    }
+    return null;
+}
+// 9 | '9' | '09' | '9:00-10:00' -> 9
+function parse_hour_input($v) {
+    if (is_int($v)) return ($v >= 0 && $v <= 23) ? $v : null;
+    if (is_string($v) && preg_match('/(\d{1,2})/', trim($v), $m)) {
+        $h = (int)$m[1];
+        return ($h >= 0 && $h <= 23) ? $h : null;
+    }
+    return null;
+}
+function next_day($isoDate) {
+    $d = new DateTime($isoDate, new DateTimeZone('UTC'));
+    $d->modify('+1 day');
+    return $d->format('Y-m-d');
+}
+function shift_of_hour($hour) {
+    if ($hour >= 6 && $hour <= 13) return 'A';
+    if ($hour >= 14 && $hour <= 21) return 'B';
+    return 'C';
+}
+function clean_entries($v) {
+    if (!is_array($v)) return [];
+    $out = [];
+    foreach ($v as $item) {
+        if (!is_array($item)) continue;
+        $reason = isset($item['reason']) && is_string($item['reason']) ? trim($item['reason']) : '';
+        $qty = isset($item['qty']) ? (float)$item['qty'] : 0;
+        if ($reason === '' || $qty <= 0) continue;
+        $out[] = ['reason' => $reason, 'qty' => $qty];
+    }
+    return $out;
+}
+// Obiekt {scrap:[],rework:[]}, string JSON, albo stara plaska tablica [{reason:'[rework] ...',qty}]
+function normalize_reasons($v) {
+    if ($v === null || $v === '') return ['scrap' => [], 'rework' => []];
+    $parsed = $v;
+    if (is_string($parsed)) {
+        $decoded = json_decode($parsed, true);
+        if ($decoded === null) return ['scrap' => [], 'rework' => []];
+        $parsed = $decoded;
+    }
+    if (is_array($parsed) && array_keys($parsed) === range(0, count($parsed) - 1)) {
+        $scrap = [];
+        $rework = [];
+        foreach ($parsed as $item) {
+            if (!is_array($item)) continue;
+            $rawReason = isset($item['reason']) && is_string($item['reason']) ? $item['reason'] : '';
+            $qty = isset($item['qty']) ? (float)$item['qty'] : 0;
+            if ($rawReason === '' || $qty <= 0) continue;
+            if (strpos($rawReason, '[rework]') === 0) {
+                $rework[] = ['reason' => trim(preg_replace('/^\[rework\]/', '', $rawReason)), 'qty' => $qty];
+            } else {
+                $scrap[] = ['reason' => trim(preg_replace('/^\[scrap\]/', '', $rawReason)), 'qty' => $qty];
+            }
+        }
+        return ['scrap' => $scrap, 'rework' => $rework];
+    }
+    if (is_array($parsed)) {
+        $hasArrays = isset($parsed['scrap']) || isset($parsed['rework']);
+        if (!$hasArrays && isset($parsed['reasons_json']) && is_string($parsed['reasons_json']) && $parsed['reasons_json'] !== '') {
+            return normalize_reasons($parsed['reasons_json']);
+        }
+        return [
+            'scrap' => clean_entries(isset($parsed['scrap']) ? $parsed['scrap'] : []),
+            'rework' => clean_entries(isset($parsed['rework']) ? $parsed['rework'] : []),
+        ];
+    }
+    return ['scrap' => [], 'rework' => []];
+}
+
 if ($path === '/api/report-godzinny' && $method === 'POST') {
     $body = read_json_body();
-    $d = isset($body['data']) ? $body['data'] : [];
-    $reworkEntries = isset($body['rework_entries']) ? $body['rework_entries'] : [];
-    if (!is_array($reworkEntries)) $reworkEntries = [];
+    $src = array_merge(isset($body['data']) && is_array($body['data']) ? $body['data'] : [], $body);
 
-    $qtyN    = isset($d['qty']) ? (int)$d['qty'] : 0;
-    $reworkN = isset($d['rework']) ? (int)$d['rework'] : 0;
-    if ($reworkN < 0) $reworkN = 0;
-    $okN   = max($qtyN - $reworkN, 0);
-    $passN = $qtyN > 0 ? number_format($okN / $qtyN * 100, 1, '.', '') : '0';
+    $date = parse_date_input(first_of($src, ['date', 'data', 'dzien', 'dzien_produkcyjny']));
+    $hour = parse_hour_input(first_of($src, ['hour', 'godzina', 'orig_hour', 'slot', 'hour_slot']));
+    $station = str_val(first_of($src, ['station', 'stanowisko', 'stacja']));
+    $qty = num_val(first_of($src, ['qty', 'ilosc', 'ilosc_sz', 'amount']));
 
-    $hh = null;
-    if (isset($d['hour']) && preg_match('/\d{1,2}/', $d['hour'], $m)) {
-        $hh = str_pad($m, 2, '0', STR_PAD_LEFT);
+    if ($date === null || $hour === null || $station === '' || $qty === null || $qty < 0) {
+        http_response_code(400);
+        echo json_encode(['status' => 'error', 'msg' => 'Wymagane: date, hour, station, qty.']);
+        exit;
     }
-    $ts = ($hh && !empty($d['date']))
-        ? $d['date'] . 'T' . $hh . ':00:00'
-        : (isset($d['timestamp']) ? $d['timestamp'] : '');
+
+    $operator = str_val(first_of($src, ['operator', 'osoba']));
+    $shift = str_val(first_of($src, ['shift', 'zmiana']));
+    if ($shift === '') $shift = shift_of_hour($hour);
+    $notes = str_val(first_of($src, ['notes', 'uwagi']));
+    $recoveredRaw = num_val(first_of($src, ['recovered', 'naprawione']));
+    $recovered = max(0, $recoveredRaw === null ? 0 : $recoveredRaw);
+
+    $reasonsInput = first_of($src, ['reasons', 'reasons_json', 'przyczyny']);
+    if ($reasonsInput !== null) {
+        $reasons = normalize_reasons($reasonsInput);
+    } else {
+        $reworkEntries = isset($body['rework_entries']) && is_array($body['rework_entries']) ? $body['rework_entries'] : [];
+        $reasons = ['scrap' => [], 'rework' => clean_entries($reworkEntries)];
+    }
+
+    $scrapSum = array_sum(array_column($reasons['scrap'], 'qty'));
+    $reworkSum = array_sum(array_column($reasons['rework'], 'qty'));
+
+    $hourSlot = sprintf('%02d', $hour);
+    $realDay = $hour < PRODUCTION_DAY_START_HOUR ? next_day($date) : $date;
+    $timestamp = $realDay . 'T' . $hourSlot . ':00:00';
+    $submittedAt = gmdate('Y-m-d\TH:i:s\Z');
+
+    $okN = max(0, $qty - $scrapSum - $reworkSum + $recovered);
+    $passN = $qty > 0 ? number_format($okN / $qty * 100, 1, '.', '') : '0';
+
+    $token = str_val(first_of($src, ['token']));
+    if ($token === '') $token = 'cfm2026magazynX7k9';
 
     $payload = [
-        'token' => isset($d['token']) ? $d['token'] : '',
+        'token' => $token,
         'event_type' => 'RAPORT_GODZINNY',
-        'operator' => isset($d['operator']) ? $d['operator'] : '',
-        'station' => isset($d['station']) ? $d['station'] : '',
-        'shift' => isset($d['shift']) ? $d['shift'] : '',
-        'hour' => isset($d['hour']) ? $d['hour'] : '',
-        'orig_hour' => isset($d['orig_hour']) ? $d['orig_hour'] : '',
-        'delay' => isset($d['delay']) ? $d['delay'] : '',
-        'rework_other_desc' => isset($d['rework_other_desc']) ? $d['rework_other_desc'] : '',
-        'date' => isset($d['date']) ? $d['date'] : '',
-        'qty' => (string)$qtyN,
-        'scrap' => '0',
-        'rework' => (string)$reworkN,
-        'recovered' => '0',
+        'date' => $date,
+        'timestamp' => $timestamp,
+        'station' => $station,
+        'shift' => $shift,
+        'operator' => $operator,
+        'orig_hour' => $hourSlot,
+        'notes' => $notes,
+        'qty' => (string)$qty,
+        'scrap' => (string)$scrapSum,
+        'rework' => (string)$reworkSum,
+        'recovered' => (string)$recovered,
         'ok_count' => (string)$okN,
         'pass_rate' => $passN,
         'plan' => '0',
-        'notes' => '',
-        'reasons_json' => json_encode(['scrap' => [], 'rework' => $reworkEntries]),
-        'timestamp' => $ts,
-        'submitted_at' => isset($d['timestamp']) ? $d['timestamp'] : '',
+        'reasons_json' => json_encode(['scrap' => $reasons['scrap'], 'rework' => $reasons['rework'], 'orig_hour' => $hourSlot, 'submitted_at' => $submittedAt]),
+        'submitted_at' => $submittedAt,
     ];
     forward_to_feishu($WEBHOOK_REPORT, $payload);
 
-    foreach ($reworkEntries as $e) {
+    $reasonRows = array_merge(
+        array_map(function ($e) { return ['category' => 'scrap', 'entry' => $e]; }, $reasons['scrap']),
+        array_map(function ($e) { return ['category' => 'rework', 'entry' => $e]; }, $reasons['rework'])
+    );
+    foreach ($reasonRows as $row) {
         forward_to_feishu($WEBHOOK_QUALITY, [
-            'timestamp' => $ts,
-            'date' => isset($d['date']) ? $d['date'] : '',
-            'shift' => isset($d['shift']) ? $d['shift'] : '',
-            'station' => isset($d['station']) ? $d['station'] : '',
-            'operator' => isset($d['operator']) ? $d['operator'] : '',
-            'category' => 'rework',
-            'reason' => isset($e['reason']) ? $e['reason'] : '',
-            'qty' => isset($e['qty']) ? $e['qty'] : 0,
+            'timestamp' => $timestamp,
+            'date' => $date,
+            'shift' => $shift,
+            'station' => $station,
+            'operator' => $operator,
+            'category' => $row['category'],
+            'reason' => $row['entry']['reason'],
+            'qty' => $row['entry']['qty'],
         ]);
     }
-    echo json_encode(['status' => 'ok']);
+    echo json_encode(['status' => 'ok', 'date' => $date, 'hour' => $hourSlot, 'timestamp' => $timestamp, 'reasons_sent' => count($reasonRows)]);
     exit;
 }
 

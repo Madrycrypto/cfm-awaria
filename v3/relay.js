@@ -29,6 +29,8 @@ const WEBHOOK_AWARIA = 'https://ocn7yfudom36.jp.feishu.cn/base/workflow/webhook/
 const WEBHOOK_REWORK = 'https://ocn7yfudom36.jp.feishu.cn/base/workflow/webhook/event/T5MQaNgSAweEFkhNmZMjckZhpig'; // ReworkProcessing
 // ─────────────────────────────────────────────────────────────────────
 
+const ts = () => new Date().toISOString();
+
 function forwardToFeishu(targetUrl, payload) {
   return new Promise((resolve) => {
     if (targetUrl.indexOf('XXXXXXXX') >= 0) { resolve(false); return; } // nie skonfigurowano jeszcze
@@ -44,10 +46,18 @@ function forwardToFeishu(targetUrl, payload) {
       },
       (res) => {
         res.on('data', () => {});
-        res.on('end', () => resolve(true));
+        res.on('end', () => {
+          if (res.statusCode < 200 || res.statusCode >= 300) {
+            console.error(`[${ts()}] webhook HTTP ${res.statusCode}: ${targetUrl}`);
+          }
+          resolve(true);
+        });
       }
     );
-    req.on('error', () => resolve(false));
+    req.on('error', (e) => {
+      console.error(`[${ts()}] webhook error: ${String((e && e.message) || e)}`);
+      resolve(false);
+    });
     req.on('timeout', () => { req.destroy(); resolve(false); });
     req.write(body);
     req.end();
@@ -164,6 +174,7 @@ const server = http.createServer(async (req, res) => {
   if (req.method === 'OPTIONS') { res.writeHead(204); res.end(); return; }
 
   const path = req.url.split('?')[0];
+  console.log(`[${ts()}] ${req.method} ${path}`);
 
   try {
     if (path === '/api/report' && req.method === 'POST') {
@@ -282,6 +293,7 @@ const server = http.createServer(async (req, res) => {
         });
       }
 
+      console.log(`[${ts()}] raport godzinny OK: ${station} ${date} ${hourSlot}:00 · qty=${qty} scrap=${scrapSum} rework=${reworkSum}`);
       res.end(JSON.stringify({ status: 'ok', date: date, hour: hourSlot, timestamp: timestamp, reasons_sent: reasonRows.length }));
       return;
     }
@@ -294,6 +306,7 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(404);
     res.end(JSON.stringify({ status: 'error', msg: 'unknown endpoint' }));
   } catch (e) {
+    console.error(`[${ts()}] BŁĄD 500 na ${path}: ${String((e && e.message) || e)}`);
     res.writeHead(500);
     res.end(JSON.stringify({ status: 'error', msg: String((e && e.message) || e) }));
   }

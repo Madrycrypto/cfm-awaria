@@ -402,6 +402,7 @@ const toAwariaPayload = (input) => {
   return {
     start_timestamp: start,
     station,
+    operator: str(firstOf(src, ['Operator', 'operator', 'osoba'])),
     Operator: str(firstOf(src, ['Operator', 'operator', 'osoba'])),
     type,
     koniec_timestamp: status === 'ZAMKNIETA' ? end : '',

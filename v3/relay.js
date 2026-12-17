@@ -236,7 +236,12 @@ const toHourlyPayload = (input) => {
 
   const hourSlot = pad2(hour);
   const minuteOfDay = hour * 60;
-  const realDay = minuteOfDay < PRODUCTION_DAY_START_MIN ? nextDay(date) : date;
+  // Godzina przed 07:00 normalnie należy do następnego dnia kalendarzowego (ogon
+  // nocnej zmiany), ale gdy wpis wysłano tego samego dnia co `date` (nadgodziny
+  // rano), to jest ten sam dzień.
+  const sentDate = parseDateInput(str(src.timestamp));
+  const earlyHour = minuteOfDay < PRODUCTION_DAY_START_MIN;
+  const realDay = earlyHour && sentDate !== date ? nextDay(date) : date;
   const timestamp = `${realDay}T${hourSlot}:00:00`;
   const submittedAt = new Date().toISOString();
 
@@ -769,7 +774,7 @@ const parseSheetRow = (row, cols) => {
 
   const notes = delayN > 0 ? `Przestój: ${delayN} min` : '';
 
-  const payload = { date, hour, station, shift, operator, qty, notes, reasons };
+  const payload = { date, hour, station, shift, operator, qty, notes, reasons, timestamp: at('timestamp') };
 
   const key = `${date}|${pad2(hour)}|${station}|${shift}`;
   const hash = crypto

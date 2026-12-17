@@ -1428,6 +1428,14 @@ function submitQuickEdit() {
         showToast('Błąd zapisu: ' + (data.msg || 'nieznany błąd') + ' — NIE zapisano! <span class="cn">&#183; 保存失败</span>', 'err');
         return;
       }
+      var feishuProxy = localStorage.getItem('cfm_feishu_proxy') || '';
+      var feishuToken = localStorage.getItem('cfm_feishu_sheet_token') || '';
+      if (feishuProxy && feishuToken) {
+        fetch(feishuProxy.replace(/\/$/, '') + '/api/report', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sheet_token: feishuToken, sheet_id: localStorage.getItem('cfm_feishu_sheet_id') || '', data: payload, scrap_entries: scrapEntries, rework_entries: reworkEntries })
+        }).catch(function() {});
+      }
       closeQuickEdit();
       showToast('Zapisano! <span class="cn">&#183; 已保存</span>!', 'ok');
       loadMonth({ silent: true, keepSelection: true });

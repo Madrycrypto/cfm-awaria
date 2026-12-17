@@ -32,6 +32,8 @@
  *   REASONS_WEBHOOK_URL    — webhook tabeli PrzyczynyJakosc (opcjonalny, zalecany)
  *   AWARIE_WEBHOOK_URL     — webhook tabeli Awarie (WYMAGANY dla /api/awaria)
  *   REWORK_WEBHOOK_URL     — webhook tabeli ReworkProcessing (WYMAGANY dla /api/rework-processing)
+ *   HOURLY_WEBHOOK_URL     — osobna automatyzacja tylko-dopisująca dla raportów godzinnych
+ *                            (bez Find/Update; domyślnie REPORT_WEBHOOK_URL)
  *   RELAY_TOKEN            — token znany automatyzacji Base (domyślnie CFM 2026)
  *   SHEET_ID               — id arkusza Google (domyślnie produkcyjny CFM)
  *   SHEET_GID              — gid zakładki godzinowej „Raport godzinny" (SPRAWDŹ przed
@@ -65,6 +67,7 @@ const REPORT_WEBHOOK_URL = process.env.REPORT_WEBHOOK_URL || '';
 const REASONS_WEBHOOK_URL = process.env.REASONS_WEBHOOK_URL || '';
 const AWARIE_WEBHOOK_URL = process.env.AWARIE_WEBHOOK_URL || '';
 const REWORK_WEBHOOK_URL = process.env.REWORK_WEBHOOK_URL || '';
+const HOURLY_WEBHOOK_URL = process.env.HOURLY_WEBHOOK_URL || '';
 const TOKEN = process.env.RELAY_TOKEN || 'cfm2026magazynX7k9';
 const DEFAULT_LINE = 'CFM';
 const PRODUCTION_DAY_START_MIN = 420;
@@ -503,7 +506,7 @@ const handleHourlyReport = async (input) => {
     throw new RelayError(500, 'Relay nie ma ustawionego REPORT_WEBHOOK_URL.');
   }
 
-  const reportRes = await postJson(REPORT_WEBHOOK_URL, payload);
+  const reportRes = await postJson(HOURLY_WEBHOOK_URL || REPORT_WEBHOOK_URL, payload);
   if (reportRes.status < 200 || reportRes.status >= 300) {
     throw new RelayError(502, `Webhook raportu odpowiedział ${reportRes.status}: ${reportRes.body.slice(0, 200)}`);
   }
@@ -937,6 +940,7 @@ const startServer = () => {
           reasons: REASONS_WEBHOOK_URL !== '',
           awarie: AWARIE_WEBHOOK_URL !== '',
           rework: REWORK_WEBHOOK_URL !== '',
+          hourly: HOURLY_WEBHOOK_URL !== '',
         },
         sync: {
           enabled: SYNC_ENABLED,

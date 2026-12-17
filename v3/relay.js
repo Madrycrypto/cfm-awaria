@@ -70,7 +70,7 @@ const REWORK_WEBHOOK_URL = process.env.REWORK_WEBHOOK_URL || '';
 const HOURLY_WEBHOOK_URL = process.env.HOURLY_WEBHOOK_URL || '';
 const TOKEN = process.env.RELAY_TOKEN || 'cfm2026magazynX7k9';
 const DEFAULT_LINE = 'CFM';
-const PRODUCTION_DAY_START_MIN = 420;
+const PRODUCTION_DAY_START_MIN = 360;
 
 const SHEET_ID = process.env.SHEET_ID || '1_BxX5ih3uvj-g9ZhVkLseAPz2nmRRCJg4me9QPuMu-0';
 const SHEET_GID = process.env.SHEET_GID || '1187590629';
@@ -208,8 +208,8 @@ const normalizeReasons = (v) => {
 
 /**
  * Wpis ze starego fronta → payload webhooka RaportDzienny + wiersze przyczyn.
- * timestamp = data + godzina (godziny < 07:00 lądują na następnym dniu
- * kalendarzowym — doba produkcyjna 07:00); event_type = RAPORT_GODZINNY,
+ * timestamp = data + godzina (godziny < 06:00 lądują na następnym dniu
+ * kalendarzowym — doba produkcyjna 06:00); event_type = RAPORT_GODZINNY,
  * żeby podsumowanie dzienne nie liczyło się podwójnie.
  */
 const toHourlyPayload = (input) => {
